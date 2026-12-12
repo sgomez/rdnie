@@ -22,13 +22,14 @@ mod channel;
 mod chip;
 mod commands;
 mod faults;
+mod issue;
 mod pkcs15;
 mod terminal_keys;
 
 use std::collections::BTreeMap;
 
 use rdnie::{Atr, Error, KeyGeneration, Port, Transport};
-use rsa::{Pkcs1v15Sign, RsaPrivateKey, RsaPublicKey};
+use rsa::{Pkcs1v15Sign, PrivateKey, PublicKey};
 
 use channel::CardChannel;
 #[cfg(any(test, feature = "faults"))]
@@ -100,7 +101,7 @@ pub struct EmulatedDnie {
     pin: Vec<u8>,
     pin_verified: bool,
     user_channel: bool,
-    holder_keys: BTreeMap<[u8; 2], RsaPrivateKey>,
+    holder_keys: BTreeMap<[u8; 2], PrivateKey>,
     signing_key: Option<[u8; 2]>,
     transactions: usize,
     commands: usize,
@@ -184,17 +185,17 @@ struct Apdu<'a> {
 #[allow(clippy::unused_self)]
 impl EmulatedDnie {
     /// The component root the card's chain ends in, to pass to `Session::open_trusting`.
-    pub fn component_root(&self) -> RsaPublicKey {
+    pub fn component_root(&self) -> PublicKey {
         component_root_public_key()
     }
 
     /// Public key of the holder's signing certificate.
-    pub fn signing_public_key(&self) -> RsaPublicKey {
+    pub fn signing_public_key(&self) -> PublicKey {
         pkcs15::signing_public_key()
     }
 
     /// Public key of the holder's authentication certificate.
-    pub fn authentication_public_key(&self) -> RsaPublicKey {
+    pub fn authentication_public_key(&self) -> PublicKey {
         pkcs15::authentication_public_key()
     }
 }

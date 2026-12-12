@@ -4,7 +4,7 @@
 use rdnie::{
     DigestAlgorithm, Error, INTERMEDIATE_CA_LABEL, PcscTransport, Pin, SIGNATURE_LABEL, Session,
 };
-use sha2_010::{Digest, Sha256};
+use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 
 const DEFAULT_RUNS: usize = 20;

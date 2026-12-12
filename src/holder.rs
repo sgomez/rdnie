@@ -12,7 +12,10 @@ use der::{
         db::rfc4519::{COMMON_NAME, ORGANIZATIONAL_UNIT_NAME, SERIAL_NUMBER, SURNAME},
     },
 };
-use x509_cert::{attr::AttributeTypeAndValue, name::Name};
+use x509_cert::{
+    attr::AttributeTypeAndValue,
+    name::{Name, RelativeDistinguishedName},
+};
 
 use crate::Error;
 
@@ -38,7 +41,7 @@ impl Holder {
     pub fn from_der(der: &[u8]) -> Result<Self, Error> {
         let certificate =
             x509_cert::Certificate::from_der(der).map_err(|_| Error::MalformedCertificate)?;
-        let subject = &certificate.tbs_certificate.subject;
+        let subject = certificate.tbs_certificate().subject();
         let first_surname = value(subject, SURNAME);
         let (name, second_surname) = match common_name(subject) {
             Some(common_name) => {
@@ -77,16 +80,17 @@ fn split(common_name: &str, first_surname: Option<&str>) -> (String, String) {
 fn common_name(subject: &Name) -> Option<String> {
     value(subject, COMMON_NAME)
         .or_else(|| value(subject, ORGANIZATIONAL_UNIT_NAME))
-        .or_else(|| text(subject.0.last()?.0.iter().next()?))
+        .or_else(|| text(subject.iter_rdn().last()?.iter().next()?))
 }
 
 /// The first `oid` attribute in the order Java prints a name: most specific RDN first.
 fn value(subject: &Name, oid: ObjectIdentifier) -> Option<String> {
     let attribute = subject
-        .0
-        .iter()
+        .iter_rdn()
+        .collect::<Vec<_>>()
+        .into_iter()
         .rev()
-        .flat_map(|rdn| rdn.0.iter())
+        .flat_map(RelativeDistinguishedName::iter)
         .find(|attribute| attribute.oid == oid)?;
     text(attribute)
 }

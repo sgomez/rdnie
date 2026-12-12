@@ -67,10 +67,10 @@ pub(crate) fn read_sequences(
 /// The length of the SEQUENCE TLV whose header opens `bytes`.
 fn sequence_length(bytes: &[u8]) -> Option<usize> {
     let header = Header::decode(&mut SliceReader::new(bytes).ok()?).ok()?;
-    if header.tag != Tag::Sequence {
+    if header.tag() != Tag::Sequence {
         return None;
     }
-    (header.encoded_len().ok()? + header.length)
+    (header.encoded_len().ok()? + header.length())
         .ok()?
         .try_into()
         .ok()

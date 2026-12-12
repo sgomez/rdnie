@@ -13,10 +13,9 @@ use x509_cert::{
     attr::AttributeTypeAndValue,
     der::{
         Any, Tag,
-        asn1::SetOfVec,
         oid::db::rfc4519::{COMMON_NAME, COUNTRY_NAME, GIVEN_NAME, SERIAL_NUMBER, SURNAME},
     },
-    name::{RdnSequence, RelativeDistinguishedName},
+    name::{Name, RdnSequence, RelativeDistinguishedName},
 };
 
 const SELECT: u8 = 0xA4;
@@ -43,7 +42,7 @@ fn certificate_sets() -> Vec<Vec<HolderCertificate>> {
     ]
 }
 
-fn dnie_subject() -> RdnSequence {
+fn dnie_subject() -> Name {
     let attributes = [
         (COUNTRY_NAME, Tag::PrintableString, "ES"),
         (SERIAL_NUMBER, Tag::PrintableString, "00000000T"),
@@ -55,15 +54,18 @@ fn dnie_subject() -> RdnSequence {
             "FIRSTSURNAME SECONDSURNAME, GIVEN NAME (AUTENTICACIÓN)",
         ),
     ];
-    RdnSequence(
+    Name::hazmat_from_rdn_sequence(
         attributes
             .iter()
             .map(|&(oid, tag, value)| {
                 let value = Any::new(tag, value.as_bytes()).unwrap();
                 let attribute = AttributeTypeAndValue { oid, value };
-                RelativeDistinguishedName(SetOfVec::try_from(vec![attribute]).unwrap())
+                RelativeDistinguishedName::try_from(vec![attribute]).unwrap()
             })
-            .collect(),
+            .fold(RdnSequence::default(), |mut names, name| {
+                names.push(name);
+                names
+            }),
     )
 }
 

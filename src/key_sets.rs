@@ -6,7 +6,7 @@
 //! Terminal key sets of the CWA-14890 channels, picked by key generation and channel, and the roots
 //! of the chip's component certificates.
 
-use rsa::{BigUint, RsaPrivateKey, RsaPublicKey, pkcs8::DecodePublicKey};
+use rsa::{BoxedUint, PrivateKey, PublicKey, pkcs8::DecodePublicKey};
 
 mod first_generation;
 mod second_generation;
@@ -51,26 +51,26 @@ const COMPONENT_ROOT_2_MODULUS: [u8; 128] = [
 /// Roots the chip's component certificate chain may end in.
 #[derive(Clone)]
 pub(crate) struct ComponentRoots {
-    first: RsaPublicKey,
-    second: RsaPublicKey,
+    first: PublicKey,
+    second: PublicKey,
 }
 
 impl ComponentRoots {
     /// `AC RAIZ COMPONENTES` and `AC RAIZ COMPONENTES 2`, both also in the DGP's libpkcs11-dnie 1.6.8.
     pub(crate) fn embedded() -> Self {
         Self {
-            first: RsaPublicKey::from_public_key_der(&COMPONENT_ROOT)
+            first: PublicKey::from_public_key_der(&COMPONENT_ROOT)
                 .expect("the embedded component root is valid"),
-            second: RsaPublicKey::new(
-                BigUint::from_bytes_be(&COMPONENT_ROOT_2_MODULUS),
-                BigUint::from(PUBLIC_EXPONENT),
+            second: PublicKey::new(
+                BoxedUint::from_be_slice_vartime(&COMPONENT_ROOT_2_MODULUS),
+                BoxedUint::from(PUBLIC_EXPONENT),
             )
             .expect("the embedded second component root is valid"),
         }
     }
 
     #[cfg(any(test, feature = "emulator"))]
-    pub(crate) fn only(root: RsaPublicKey) -> Self {
+    pub(crate) fn only(root: PublicKey) -> Self {
         Self {
             first: root.clone(),
             second: root,
@@ -78,12 +78,12 @@ impl ComponentRoots {
     }
 
     #[cfg(test)]
-    pub(crate) fn pair(first: RsaPublicKey, second: RsaPublicKey) -> Self {
+    pub(crate) fn pair(first: PublicKey, second: PublicKey) -> Self {
         Self { first, second }
     }
 
     /// The roots in the order to try them: `pk-RCAicc` first.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &RsaPublicKey> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &PublicKey> {
         [&self.first, &self.second].into_iter()
     }
 }
@@ -127,11 +127,11 @@ impl KeySet {
     }
 
     /// The terminal private key, with its primes recovered from the modulus and exponents.
-    pub(crate) fn private_key(&self) -> RsaPrivateKey {
-        RsaPrivateKey::from_components(
-            BigUint::from_bytes_be(self.modulus),
-            BigUint::from(PUBLIC_EXPONENT),
-            BigUint::from_bytes_be(self.private_exponent),
+    pub(crate) fn private_key(&self) -> PrivateKey {
+        PrivateKey::from_components(
+            BoxedUint::from_be_slice_vartime(self.modulus),
+            BoxedUint::from(PUBLIC_EXPONENT),
+            BoxedUint::from_be_slice_vartime(self.private_exponent),
             vec![],
         )
         .expect("embedded terminal keys are valid RSA keys")

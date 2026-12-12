@@ -13,7 +13,7 @@ fn every_key_set_loads_as_a_1024_bit_rsa_key() {
 fn embeds_both_component_roots() {
     let roots = ComponentRoots::embedded();
     assert_eq!(roots.first.size(), 128);
-    assert_eq!(roots.second.n().to_bytes_be(), COMPONENT_ROOT_2_MODULUS);
+    assert_eq!(*roots.second.n_bytes(), COMPONENT_ROOT_2_MODULUS);
 }
 
 #[test]

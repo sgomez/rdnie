@@ -1,27 +1,18 @@
 //! Card side of the CWA-14890 mutual authentication, with an ICC key pair and component
 //! certificate chain generated at test time.
 
-use std::{str::FromStr, sync::LazyLock, time::Duration};
+use std::{str::FromStr, sync::LazyLock};
 
+use getrandom::{SysRng, rand_core::TryRng};
 use rsa::{
-    BigUint, RsaPrivateKey, RsaPublicKey,
-    pkcs1v15::{Signature, SigningKey},
-    pkcs8::EncodePublicKey,
-    rand_core::{OsRng, RngCore},
-    sha2::Sha256,
+    BoxedUint, PrivateKey, PublicKey,
+    hazmat::{rsa_decrypt_and_check, rsa_encrypt},
     traits::PublicKeyParts,
 };
 use sha1::{Digest, Sha1};
-use x509_cert::{
-    builder::{Builder, CertificateBuilder, Profile},
-    der::{Decode, Encode},
-    name::Name,
-    serial_number::SerialNumber,
-    spki::SubjectPublicKeyInfoOwned,
-    time::Validity,
-};
+use x509_cert::name::Name;
 
-use super::channel::CardChannel;
+use super::{channel::CardChannel, issue::Issue};
 
 /// Bytes of every RSA key in the handshake.
 pub const KEY_LENGTH: usize = 128;
@@ -47,10 +38,10 @@ pub struct TerminalKey {
 }
 
 impl TerminalKey {
-    fn public_key(&self) -> RsaPublicKey {
-        RsaPublicKey::new(
-            BigUint::from_bytes_be(&self.modulus),
-            BigUint::from(PUBLIC_EXPONENT),
+    fn public_key(&self) -> PublicKey {
+        PublicKey::new(
+            BoxedUint::from_be_slice_vartime(&self.modulus),
+            BoxedUint::from(PUBLIC_EXPONENT),
         )
         .expect("terminal keys are valid RSA keys")
     }
@@ -68,9 +59,9 @@ pub struct Handshake {
 }
 
 struct Pki {
-    root: RsaPublicKey,
-    other_root: RsaPublicKey,
-    icc: RsaPrivateKey,
+    root: PublicKey,
+    other_root: PublicKey,
+    icc: PrivateKey,
     intermediate_certificate: Vec<u8>,
     component_certificate: Vec<u8>,
     foreign_intermediate_certificate: Vec<u8>,
@@ -79,7 +70,7 @@ struct Pki {
 
 static PKI: LazyLock<Pki> = LazyLock::new(|| {
     let [root, other_root, intermediate, other_intermediate, icc] =
-        std::array::from_fn(|_| RsaPrivateKey::new(&mut OsRng, KEY_LENGTH * 8).unwrap());
+        std::array::from_fn(|_| PrivateKey::new(&mut SysRng, KEY_LENGTH * 8).unwrap());
     let intermediate_public = intermediate.to_public_key();
     let icc_public = icc.to_public_key();
     Pki {
@@ -102,36 +93,13 @@ const ROOT: &str = "CN=Test component root,OU=AC RAIZ COMPONENTES,C=ES";
 const INTERMEDIATE: &str = "CN=Test component CA,C=ES";
 const ICC: &str = "CN=Test ICC";
 
-fn issue(issuer_key: &RsaPrivateKey, issuer: &str, subject: &str, key: &RsaPublicKey) -> Vec<u8> {
-    let signer = SigningKey::<Sha256>::new(issuer_key.clone());
-    let spki =
-        SubjectPublicKeyInfoOwned::from_der(key.to_public_key_der().unwrap().as_bytes()).unwrap();
-    let issuer = Name::from_str(issuer).unwrap();
-    let profile = if subject == ICC {
-        Profile::Leaf {
-            issuer,
-            enable_key_agreement: false,
-            enable_key_encipherment: false,
-        }
-    } else {
-        Profile::SubCA {
-            issuer,
-            path_len_constraint: Some(0),
-        }
-    };
-    CertificateBuilder::new(
-        profile,
-        SerialNumber::from(1_u32),
-        Validity::from_now(Duration::from_secs(3600)).unwrap(),
-        Name::from_str(subject).unwrap(),
-        spki,
-        &signer,
-    )
-    .unwrap()
-    .build::<Signature>()
-    .unwrap()
-    .to_der()
-    .unwrap()
+fn issue(issuer_key: &PrivateKey, issuer: &str, subject: &str, key: &PublicKey) -> Vec<u8> {
+    Issue {
+        issuer: Name::from_str(issuer).unwrap(),
+        subject: Name::from_str(subject).unwrap(),
+        ca: subject != ICC,
+    }
+    .sign(1, key, issuer_key)
 }
 
 /// The X.509 component certificate the card stores at `3F00/601F`, signed by the test CA.
@@ -155,12 +123,12 @@ pub fn foreign_intermediate_certificate() -> Vec<u8> {
 }
 
 /// The public key of the test root the CA certificate chains to.
-pub fn component_root_public_key() -> RsaPublicKey {
+pub fn component_root_public_key() -> PublicKey {
     PKI.root.clone()
 }
 
 /// The public key of the root that signed the foreign CA certificate.
-pub fn foreign_root_public_key() -> RsaPublicKey {
+pub fn foreign_root_public_key() -> PublicKey {
     PKI.other_root.clone()
 }
 
@@ -227,8 +195,8 @@ impl Chip {
             .and_then(|rnd| rnd.try_into().ok())
             .ok_or(0x6A80_u16)?;
         let mut prnd1 = [0; PADDING_LENGTH];
-        OsRng.fill_bytes(&mut prnd1);
-        OsRng.fill_bytes(&mut self.kicc);
+        SysRng.try_fill_bytes(&mut prnd1).unwrap();
+        SysRng.try_fill_bytes(&mut self.kicc).unwrap();
         let hash = Sha1::new()
             .chain_update(prnd1)
             .chain_update(self.kicc)
@@ -240,10 +208,10 @@ impl Chip {
         }
         let frame = [&[FRAME_START][..], &prnd1, &kicc, &hash, &[FRAME_END]].concat();
         let icc = &PKI.icc;
-        let sig = rsa::hazmat::rsa_decrypt_and_check(icc, Some(&mut OsRng), &uint(&frame))
+        let sig = rsa_decrypt_and_check(icc, Some(&mut SysRng), &uint(&frame).unwrap())
             .expect("frame below the ICC modulus");
-        let sigmin = (icc.n() - &sig).min(sig);
-        let answer = rsa::hazmat::rsa_encrypt(&terminal.public_key(), &sigmin).unwrap();
+        let sigmin = (icc.n().as_ref() - &sig).min(sig);
+        let answer = rsa_encrypt(&terminal.public_key(), &sigmin).unwrap();
         self.rnd_ifd = Some(rnd_ifd);
         self.internal_authentications += 1;
         Ok(left_padded(&answer))
@@ -256,11 +224,10 @@ impl Chip {
             return None;
         };
         let terminal_key = terminal.public_key();
-        let sigmin =
-            rsa::hazmat::rsa_decrypt_and_check(&PKI.icc, Some(&mut OsRng), &uint(data)).ok()?;
-        let frame = [sigmin.clone(), terminal_key.n() - &sigmin]
+        let sigmin = rsa_decrypt_and_check(&PKI.icc, Some(&mut SysRng), &uint(data)?).ok()?;
+        let frame = [sigmin.clone(), terminal_key.n().as_ref() - &sigmin]
             .into_iter()
-            .filter_map(|sig| rsa::hazmat::rsa_encrypt(&terminal_key, &sig).ok())
+            .filter_map(|sig| rsa_encrypt(&terminal_key, &sig).ok())
             .map(|frame| left_padded(&frame))
             .find(|frame| frame[0] == FRAME_START && frame[KEY_LENGTH - 1] == FRAME_END)?;
         let prnd2 = &frame[1..=PADDING_LENGTH];
@@ -287,13 +254,11 @@ impl Chip {
     }
 }
 
-fn uint(bytes: &[u8]) -> BigUint {
-    BigUint::from_bytes_be(bytes)
+fn uint(bytes: &[u8]) -> Option<BoxedUint> {
+    BoxedUint::from_be_slice(bytes, u32::try_from(KEY_LENGTH * 8).unwrap()).ok()
 }
 
-fn left_padded(value: &BigUint) -> Vec<u8> {
-    let bytes = value.to_bytes_be();
-    let mut padded = vec![0; KEY_LENGTH - bytes.len()];
-    padded.extend(bytes);
-    padded
+fn left_padded(value: &BoxedUint) -> Vec<u8> {
+    let bytes = value.to_be_bytes();
+    bytes[bytes.len() - KEY_LENGTH..].to_vec()
 }
