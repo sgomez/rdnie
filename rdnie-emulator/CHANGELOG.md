@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/sgomez/rdnie/compare/rdnie-emulator-v0.4.0...rdnie-emulator-v0.5.0) - 2026-12-12
+
+### Changed
+
+- *(deps)* [**breaking**] update rsa to 0.10 (RUSTSEC-2023-0071)
+
 ## [0.4.0](https://github.com/sgomez/rdnie/compare/rdnie-emulator-v0.3.0...rdnie-emulator-v0.4.0) - 2026-10-26
 
 ### Changed

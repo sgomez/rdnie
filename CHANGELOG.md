@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/sgomez/rdnie/compare/rdnie-v0.4.0...rdnie-v0.5.0) - 2026-12-12
+
+### Changed
+
+- *(deps)* [**breaking**] update rsa to 0.10 (RUSTSEC-2023-0071)
+
 ## [0.4.0](https://github.com/sgomez/rdnie/compare/rdnie-v0.3.0...rdnie-v0.4.0) - 2026-10-26
 
 ### Changed
