@@ -1,6 +1,6 @@
 use super::Session;
 use rsa::{
-    Pkcs1v15Sign, RsaPublicKey,
+    Pkcs1v15Sign, PublicKey,
     pkcs8::DecodePublicKey,
     sha2::{Digest, Sha256, Sha384, Sha512},
 };
@@ -83,11 +83,11 @@ fn first_key(session: &mut Session<EmulatedDnie>) -> crate::KeyReference {
 fn verify(certificate: &[u8], scheme: Pkcs1v15Sign, digest: &[u8], signature: &[u8]) {
     let certificate = x509_cert::Certificate::from_der(certificate).unwrap();
     let spki = certificate
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .to_der()
         .unwrap();
-    RsaPublicKey::from_public_key_der(&spki)
+    PublicKey::from_public_key_der(&spki)
         .unwrap()
         .verify(scheme, digest, signature)
         .expect("the signature verifies with the certificate's public key");

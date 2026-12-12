@@ -16,8 +16,8 @@ use rdnie::{
     DigestAlgorithm, Error, Holder, INTERMEDIATE_CA_LABEL, KeyGeneration, PcscTransport, Pin,
     SIGNATURE_LABEL, Session, Transport,
 };
-use rsa::{Pkcs1v15Sign, RsaPublicKey, pkcs8::DecodePublicKey};
-use sha2_010::{Digest, Sha256};
+use rsa::{Pkcs1v15Sign, PublicKey, pkcs8::DecodePublicKey};
+use sha2::{Digest, Sha256};
 use std::time::Instant;
 use x509_cert::{
     der::{Decode, Encode},
@@ -204,7 +204,13 @@ fn holder(der: &[u8], verbose: bool) {
 fn is_signature(der: &[u8]) -> bool {
     x509_cert::Certificate::from_der(der)
         .ok()
-        .and_then(|certificate| certificate.tbs_certificate.get::<KeyUsage>().ok().flatten())
+        .and_then(|certificate| {
+            certificate
+                .tbs_certificate()
+                .get_extension::<KeyUsage>()
+                .ok()
+                .flatten()
+        })
         .is_some_and(|(_, usage)| usage.0.contains(KeyUsages::NonRepudiation))
 }
 
@@ -212,10 +218,14 @@ fn verifies(der: &[u8], digest: &[u8], signature: &[u8]) -> bool {
     let Ok(certificate) = x509_cert::Certificate::from_der(der) else {
         return false;
     };
-    let Ok(spki) = certificate.tbs_certificate.subject_public_key_info.to_der() else {
+    let Ok(spki) = certificate
+        .tbs_certificate()
+        .subject_public_key_info()
+        .to_der()
+    else {
         return false;
     };
-    RsaPublicKey::from_public_key_der(&spki).is_ok_and(|key| {
+    PublicKey::from_public_key_der(&spki).is_ok_and(|key| {
         key.verify(Pkcs1v15Sign::new::<Sha256>(), digest, signature)
             .is_ok()
     })

@@ -6,7 +6,6 @@ use x509_cert::{
     attr::AttributeTypeAndValue,
     der::{
         Any, Tag,
-        asn1::SetOfVec,
         oid::{
             ObjectIdentifier,
             db::rfc4519::{
@@ -15,7 +14,7 @@ use x509_cert::{
             },
         },
     },
-    name::{RdnSequence, RelativeDistinguishedName},
+    name::{Name, RdnSequence, RelativeDistinguishedName},
 };
 
 /// Holder data read from a certificate whose subject holds `attributes`, in DER order.
@@ -25,7 +24,7 @@ fn holder(attributes: &[(ObjectIdentifier, &str)]) -> Holder {
 
 /// As [`holder`], with every attribute but the serial number and country of type `text`.
 fn holder_of(text: Tag, attributes: &[(ObjectIdentifier, &str)]) -> Holder {
-    let subject = RdnSequence(
+    let subject = Name::hazmat_from_rdn_sequence(
         attributes
             .iter()
             .map(|&(oid, value)| {
@@ -36,9 +35,12 @@ fn holder_of(text: Tag, attributes: &[(ObjectIdentifier, &str)]) -> Holder {
                 };
                 let value = Any::new(tag, value.as_bytes()).unwrap();
                 let attribute = AttributeTypeAndValue { oid, value };
-                RelativeDistinguishedName(SetOfVec::try_from(vec![attribute]).unwrap())
+                RelativeDistinguishedName::try_from(vec![attribute]).unwrap()
             })
-            .collect(),
+            .fold(RdnSequence::default(), |mut names, name| {
+                names.push(name);
+                names
+            }),
     );
     Holder::from_der(&HolderCertificate::with_subject(1, subject).der).unwrap()
 }

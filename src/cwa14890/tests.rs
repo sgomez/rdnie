@@ -1,19 +1,12 @@
-use rsa::{BigUint, RsaPublicKey, pkcs8::EncodePublicKey};
-use x509_cert::{
-    Certificate,
-    der::{Decode, Encode},
-    spki::SubjectPublicKeyInfoOwned,
-};
-
+use getrandom::SysRng;
 use rsa::{
-    RsaPrivateKey,
+    BoxedUint, PrivateKey, PublicKey,
     hazmat::{rsa_decrypt_and_check, rsa_encrypt},
-    rand_core::OsRng,
     traits::PublicKeyParts,
 };
 use sha1::{Digest, Sha1};
 
-use super::{check_answers, external_authentication, validate_internal_authentication};
+use super::{check_answers, external_authentication, uint, validate_internal_authentication};
 use crate::{
     Error, Port, Session,
     channel::PlainChannel,
@@ -79,18 +72,13 @@ fn refuses_an_answer_framed_by_a_key_too_short_for_a_frame() {
     let mut modulus = [0; 16];
     modulus[0] = 0x6A;
     modulus[15] = 0xBD;
-    let key =
-        RsaPublicKey::new(BigUint::from_bytes_be(&modulus), BigUint::from(65_537_u32)).unwrap();
-    let mut certificate = Certificate::from_der(&component_certificate()).unwrap();
-    certificate.tbs_certificate.subject_public_key_info =
-        SubjectPublicKeyInfoOwned::from_der(key.to_public_key_der().unwrap().as_bytes()).unwrap();
-    let (challenge, _) = recorded_internal_authentication();
-    let roots = ComponentRoots::only(component_root_public_key());
+    let key = PublicKey::new_unchecked(
+        BoxedUint::from_be_slice_vartime(&modulus),
+        BoxedUint::from(65_537_u32),
+    );
+    let terminal = KeySet::for_generation(KeyGeneration::Second, Channel::Pin).private_key();
     assert!(matches!(
-        check_answers(
-            &answers(&challenge, &certificate.to_der().unwrap(), &[0x01]),
-            &roots
-        ),
+        validate_internal_authentication(&[0x01], &[0x5A; 16], &terminal, &key),
         Err(Error::SecureChannel(_))
     ));
 }
@@ -173,15 +161,18 @@ fn production_sessions_trust_only_the_embedded_roots() {
     );
 }
 
-fn answer_to_frame(frame: &[u8], icc: &RsaPrivateKey, terminal: &RsaPublicKey) -> Vec<u8> {
-    let signature =
-        rsa_decrypt_and_check(icc, Some(&mut OsRng), &BigUint::from_bytes_be(frame)).unwrap();
-    let smaller = (icc.n() - &signature).min(signature);
-    rsa_encrypt(terminal, &smaller).unwrap().to_bytes_be()
+fn answer_to_frame(frame: &[u8], icc: &PrivateKey, terminal: &PublicKey) -> Vec<u8> {
+    let frame = uint(frame, icc).unwrap();
+    let signature = rsa_decrypt_and_check(icc, Some(&mut SysRng), &frame).unwrap();
+    let smaller = (icc.n().as_ref() - &signature).min(signature);
+    rsa_encrypt(terminal, &smaller)
+        .unwrap()
+        .to_be_bytes()
+        .into_vec()
 }
 
 fn validated_frame(frame_edit: impl FnOnce(&mut Vec<u8>)) -> Result<[u8; 32], Error> {
-    let [icc, terminal] = std::array::from_fn(|_| RsaPrivateKey::new(&mut OsRng, 1024).unwrap());
+    let [icc, terminal] = std::array::from_fn(|_| PrivateKey::new(&mut SysRng, 1024).unwrap());
     let challenge = [0x5A; 16];
     let (prnd1, kicc) = ([0x11; 74], [0x22; 32]);
     let hash = Sha1::new()
@@ -215,8 +206,8 @@ fn refuses_a_half_framed_internal_authentication() {
 
 /// A validation against a card key of `size` bytes whose answer is framed to fit it exactly.
 fn validated_with_key_of(size: usize) -> Result<[u8; 32], Error> {
-    let icc = RsaPrivateKey::new(&mut OsRng, size * 8).unwrap();
-    let terminal = RsaPrivateKey::new(&mut OsRng, 1024).unwrap();
+    let icc = PrivateKey::new_unchecked(&mut SysRng, size * 8).unwrap();
+    let terminal = PrivateKey::new(&mut SysRng, 1024).unwrap();
     let challenge = [0x5A; 16];
     let payload = vec![0x22; size - 22];
     let hash = Sha1::new()
@@ -253,8 +244,8 @@ impl Port for AcceptingCard {
 #[test]
 fn sends_the_smaller_of_the_signature_and_its_complement_to_the_card() {
     let keys = KeySet::for_generation(KeyGeneration::Second, Channel::User);
-    let icc = RsaPrivateKey::new(&mut OsRng, (keys.modulus.len() + 1) * 8).unwrap();
-    let half = BigUint::from_bytes_be(keys.modulus) / 2_u8;
+    let icc = PrivateKey::new(&mut SysRng, (keys.modulus.len() + 1) * 8).unwrap();
+    let half = BoxedUint::from_be_slice_vartime(keys.modulus) >> 1_u32;
     // Each handshake draws a fresh frame, so half of them sign above N.IFD / 2.
     for _ in 0..16 {
         let mut card = AcceptingCard(vec![]);
@@ -267,8 +258,8 @@ fn sends_the_smaller_of_the_signature_and_its_complement_to_the_card() {
         )
         .unwrap();
         let apdu = &card.0[0];
-        let token = BigUint::from_bytes_be(&apdu[5..5 + usize::from(apdu[4])]);
-        let sent = rsa_decrypt_and_check(&icc, Some(&mut OsRng), &token).unwrap();
+        let token = uint(&apdu[5..5 + usize::from(apdu[4])], &icc).unwrap();
+        let sent = rsa_decrypt_and_check(&icc, Some(&mut SysRng), &token).unwrap();
         assert!(sent <= half);
     }
 }

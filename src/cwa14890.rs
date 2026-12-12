@@ -2,9 +2,9 @@
 
 //! CWA-14890 mutual authentication of DNIe 3.0/4.0, as `Cwa14890OneV1Connection.open` runs it.
 
-use rand_core::{OsRng, RngCore};
+use getrandom::{SysRng, rand_core::TryRng};
 use rsa::{
-    BigUint, Pkcs1v15Sign, RsaPrivateKey, RsaPublicKey,
+    BoxedUint, Pkcs1v15Sign, PrivateKey, PublicKey,
     hazmat::{rsa_decrypt_and_check, rsa_encrypt},
     pkcs8::DecodePublicKey,
     traits::PublicKeyParts,
@@ -111,7 +111,7 @@ fn padded_serial(card: &mut dyn CommandChannel) -> Result<Vec<u8>, Error> {
 fn icc_public_key(
     card: &mut dyn CommandChannel,
     roots: &ComponentRoots,
-) -> Result<RsaPublicKey, Error> {
+) -> Result<PublicKey, Error> {
     let ca = read_certificate(card, COMPONENT_CA_CERTIFICATE)?;
     let icc = read_certificate(card, ICC_CERTIFICATE)?;
     if !roots.iter().any(|root| ca.is_signed_by(root)) {
@@ -184,19 +184,19 @@ pub(crate) fn check_answers(input: &[u8], roots: &ComponentRoots) -> Result<bool
 }
 
 impl StoredCertificate {
-    fn public_key(&self) -> Result<RsaPublicKey, Error> {
+    fn public_key(&self) -> Result<PublicKey, Error> {
         let spki = self
             .certificate
-            .tbs_certificate
-            .subject_public_key_info
+            .tbs_certificate()
+            .subject_public_key_info()
             .to_der()
             .map_err(|_| MALFORMED_CERTIFICATE)?;
-        RsaPublicKey::from_public_key_der(&spki).map_err(|_| MALFORMED_CERTIFICATE)
+        PublicKey::from_public_key_der(&spki).map_err(|_| MALFORMED_CERTIFICATE)
     }
 
     /// Whether `issuer` signed the stored TBS with PKCS#1 v1.5 and SHA-1 or SHA-256.
-    fn is_signed_by(&self, issuer: &RsaPublicKey) -> bool {
-        let oid = self.certificate.signature_algorithm.oid;
+    fn is_signed_by(&self, issuer: &PublicKey) -> bool {
+        let oid = self.certificate.signature_algorithm().oid;
         let (prefix, digest) = if oid == SHA1_WITH_RSA {
             (SHA1_DIGEST_INFO, Sha1::digest(&self.tbs).to_vec())
         } else if oid == SHA256_WITH_RSA {
@@ -204,7 +204,7 @@ impl StoredCertificate {
         } else {
             return false;
         };
-        let Some(signature) = self.certificate.signature.as_bytes() else {
+        let Some(signature) = self.certificate.signature().as_bytes() else {
             return false;
         };
         let scheme = Pkcs1v15Sign {
@@ -255,7 +255,7 @@ fn internal_authentication(
     card: &mut dyn CommandChannel,
     keys: &KeySet,
     rnd_ifd: [u8; CHALLENGE_LENGTH],
-    icc_key: &RsaPublicKey,
+    icc_key: &PublicKey,
 ) -> Result<[u8; SEED_LENGTH], Error> {
     let mut terminal_reference = [0; KEY_REFERENCE_LENGTH];
     terminal_reference[KEY_REFERENCE_LENGTH - keys.terminal_chr.len()..]
@@ -274,18 +274,19 @@ fn internal_authentication(
 fn validate_internal_authentication(
     answer: &[u8],
     challenge: &[u8],
-    terminal_key: &RsaPrivateKey,
-    icc_key: &RsaPublicKey,
+    terminal_key: &PrivateKey,
+    icc_key: &PublicKey,
 ) -> Result<[u8; SEED_LENGTH], Error> {
     if icc_key.size() < 2 + SEED_LENGTH + SHA1_LENGTH {
         return Err(INTERNAL_AUTHENTICATION_FAILED);
     }
-    let sigmin = rsa_decrypt_and_check(terminal_key, Some(&mut OsRng), &uint(answer))
+    let answer = uint(answer, terminal_key).ok_or(INTERNAL_AUTHENTICATION_FAILED)?;
+    let sigmin = rsa_decrypt_and_check(terminal_key, Some(&mut SysRng), &answer)
         .map_err(|_| INTERNAL_AUTHENTICATION_FAILED)?;
-    if &sigmin >= icc_key.n() {
+    if sigmin >= icc_key.n().as_ref() {
         return Err(INTERNAL_AUTHENTICATION_FAILED);
     }
-    let frame = [sigmin.clone(), icc_key.n() - &sigmin]
+    let frame = [sigmin.clone(), icc_key.n().as_ref() - &sigmin]
         .iter()
         .filter_map(|sig| rsa_encrypt(icc_key, sig).ok())
         .filter_map(|frame| bytes(&frame, icc_key.size()))
@@ -319,11 +320,11 @@ fn external_authentication(
     keys: &KeySet,
     serial: &[u8],
     rnd_icc: [u8; CHALLENGE_LENGTH],
-    icc_key: &RsaPublicKey,
+    icc_key: &PublicKey,
 ) -> Result<[u8; SEED_LENGTH], Error> {
     let terminal_key = keys.private_key();
     let mut prnd2 = vec![0; terminal_key.size() - 2 - SEED_LENGTH - SHA1_LENGTH];
-    OsRng
+    SysRng
         .try_fill_bytes(&mut prnd2)
         .map_err(|_| RANDOM_FAILED)?;
     let kifd: [u8; SEED_LENGTH] = random()?;
@@ -335,9 +336,10 @@ fn external_authentication(
         .finalize();
     let frame = [&[FRAME_START][..], &prnd2, &kifd, &hash, &[FRAME_END]].concat();
 
-    let sig = rsa_decrypt_and_check(&terminal_key, Some(&mut OsRng), &uint(&frame))
+    let frame = uint(&frame, &terminal_key).ok_or(EXTERNAL_AUTHENTICATION_FAILED)?;
+    let sig = rsa_decrypt_and_check(&terminal_key, Some(&mut SysRng), &frame)
         .map_err(|_| EXTERNAL_AUTHENTICATION_FAILED)?;
-    let sigmin = (terminal_key.n() - &sig).min(sig);
+    let sigmin = (terminal_key.n().as_ref() - &sig).min(sig);
     let token = rsa_encrypt(icc_key, &sigmin).map_err(|_| EXTERNAL_AUTHENTICATION_FAILED)?;
     let token = bytes(&token, icc_key.size()).ok_or(EXTERNAL_AUTHENTICATION_FAILED)?;
     send(card, 0x00, 0x82, 0x00, 0x00, token, None)
@@ -347,7 +349,7 @@ fn external_authentication(
 
 fn random<const N: usize>() -> Result<[u8; N], Error> {
     let mut bytes = [0; N];
-    OsRng
+    SysRng
         .try_fill_bytes(&mut bytes)
         .map_err(|_| RANDOM_FAILED)?;
     Ok(bytes)
@@ -357,16 +359,16 @@ fn is_framed(frame: &[u8]) -> bool {
     frame.first() == Some(&FRAME_START) && frame.last() == Some(&FRAME_END)
 }
 
-fn uint(bytes: &[u8]) -> BigUint {
-    BigUint::from_bytes_be(bytes)
+/// `bytes` as an integer as wide as the modulus of `key`; `None` if they do not fit.
+fn uint(bytes: &[u8], key: &impl PublicKeyParts) -> Option<BoxedUint> {
+    BoxedUint::from_be_slice(bytes, key.n_bits_precision()).ok()
 }
 
 /// `value` big-endian, left-padded to `length` bytes; `None` if it does not fit.
-fn bytes(value: &BigUint, length: usize) -> Option<Vec<u8>> {
-    let value = value.to_bytes_be();
-    let mut padded = vec![0; length.checked_sub(value.len())?];
-    padded.extend(value);
-    Some(padded)
+fn bytes(value: &BoxedUint, length: usize) -> Option<Vec<u8>> {
+    let value = value.to_be_bytes();
+    let (excess, kept) = value.split_at(value.len().checked_sub(length)?);
+    excess.iter().all(|byte| *byte == 0).then(|| kept.to_vec())
 }
 
 fn tlv(tag: u8, value: &[u8]) -> Vec<u8> {

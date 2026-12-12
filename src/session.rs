@@ -56,7 +56,7 @@ impl<T: Transport> Session<T> {
     ///
     /// Those of [`Session::open`].
     #[cfg(feature = "emulator")]
-    pub fn open_trusting(transport: T, root: rsa::RsaPublicKey) -> Result<Self, Error> {
+    pub fn open_trusting(transport: T, root: rsa::PublicKey) -> Result<Self, Error> {
         Self::open_with(transport, ComponentRoots::only(root))
     }
 

@@ -14,7 +14,7 @@ pub(crate) const MAX_OBJECTS: usize = 10;
 
 const TYPE_ATTRIBUTES: Tag = Tag::ContextSpecific {
     constructed: true,
-    number: TagNumber::N1,
+    number: TagNumber(1),
 };
 
 /// A certificate in the CDF or a private key in the PrKDF.
@@ -95,7 +95,7 @@ fn children(parent: AnyRef<'_>) -> Result<Vec<AnyRef<'_>>, Error> {
 }
 
 fn octets(any: AnyRef<'_>) -> Result<Vec<u8>, Error> {
-    let octets = OctetStringRef::try_from(any).map_err(malformed)?;
+    let octets = <&OctetStringRef>::try_from(any).map_err(malformed)?;
     Ok(octets.as_bytes().to_vec())
 }
 

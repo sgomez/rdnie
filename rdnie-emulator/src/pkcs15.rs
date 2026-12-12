@@ -1,24 +1,14 @@
 //! Holder certificates and the PKCS#15 CDF and PrKDF that describe them, built at test time.
 
-use std::{io::Write, str::FromStr, sync::LazyLock, time::Duration};
+use std::{io::Write, str::FromStr, sync::LazyLock};
 
 use flate2::{Compression, write::ZlibEncoder};
+use getrandom::SysRng;
 use rdnie::SIGNATURE_LABEL;
-use rsa::{
-    RsaPrivateKey, RsaPublicKey,
-    pkcs1v15::{Signature, SigningKey},
-    pkcs8::EncodePublicKey,
-    rand_core::OsRng,
-    sha2::Sha256,
-};
-use x509_cert::{
-    builder::{Builder, CertificateBuilder, Profile},
-    der::{Decode, Encode},
-    name::Name,
-    serial_number::SerialNumber,
-    spki::SubjectPublicKeyInfoOwned,
-    time::Validity,
-};
+use rsa::{PrivateKey, PublicKey};
+use x509_cert::name::Name;
+
+use super::issue::Issue;
 
 /// Path of the certificate directory file.
 pub const CDF: [[u8; 2]; 2] = [[0x50, 0x15], [0x60, 0x04]];
@@ -33,18 +23,18 @@ const PADDING: usize = 16;
 const HOLDER_KEY_BITS: usize = 2048;
 const AUTHENTICATION_LABEL: &str = "CertAutenticacion";
 
-static HOLDER_KEY: LazyLock<RsaPrivateKey> =
-    LazyLock::new(|| RsaPrivateKey::new(&mut OsRng, HOLDER_KEY_BITS).unwrap());
-static AUTHENTICATION_KEY: LazyLock<RsaPrivateKey> =
-    LazyLock::new(|| RsaPrivateKey::new(&mut OsRng, HOLDER_KEY_BITS).unwrap());
+static HOLDER_KEY: LazyLock<PrivateKey> =
+    LazyLock::new(|| PrivateKey::new(&mut SysRng, HOLDER_KEY_BITS).unwrap());
+static AUTHENTICATION_KEY: LazyLock<PrivateKey> =
+    LazyLock::new(|| PrivateKey::new(&mut SysRng, HOLDER_KEY_BITS).unwrap());
 
 /// Public key of the fictitious holder's signing certificate.
-pub fn signing_public_key() -> RsaPublicKey {
+pub fn signing_public_key() -> PublicKey {
     HOLDER_KEY.to_public_key()
 }
 
 /// Public key of the fictitious holder's authentication certificate.
-pub fn authentication_public_key() -> RsaPublicKey {
+pub fn authentication_public_key() -> PublicKey {
     AUTHENTICATION_KEY.to_public_key()
 }
 
@@ -58,7 +48,7 @@ pub struct HolderCertificate {
     /// File of its private key below `5015`, if the PrKDF lists one.
     pub key_file: Option<[u8; 2]>,
     /// Private key the card signs with, for certificates of a real key pair.
-    pub key: Option<RsaPrivateKey>,
+    pub key: Option<PrivateKey>,
     id: u8,
     compressed: bool,
     trailing: usize,
@@ -97,7 +87,7 @@ impl HolderCertificate {
         )
     }
 
-    fn of_holder(id: u8, key: &RsaPrivateKey, role: &str, label: &str) -> Self {
+    fn of_holder(id: u8, key: &PrivateKey, role: &str, label: &str) -> Self {
         let subject = Name::from_str(&format!(
             "CN=EMULADO PRUEBA\\, TITULAR ({role}),givenName=TITULAR,SN=EMULADO,\
              serialNumber=IDCES-99999999R,C=ES"
@@ -293,23 +283,11 @@ fn x509_der_of(id: u8, subject: Name) -> Vec<u8> {
     x509_der_signed(id, subject, &HOLDER_KEY)
 }
 
-fn x509_der_signed(id: u8, subject: Name, key: &RsaPrivateKey) -> Vec<u8> {
-    let key = key.clone();
-    let spki = SubjectPublicKeyInfoOwned::from_der(
-        key.to_public_key().to_public_key_der().unwrap().as_bytes(),
-    )
-    .unwrap();
-    let signer = SigningKey::<Sha256>::new(key);
-    let certificate = CertificateBuilder::new(
-        Profile::Root,
-        SerialNumber::from(u32::from(id)),
-        Validity::from_now(Duration::from_secs(3600)).unwrap(),
+fn x509_der_signed(id: u8, subject: Name, key: &PrivateKey) -> Vec<u8> {
+    Issue {
+        issuer: subject.clone(),
         subject,
-        spki,
-        &signer,
-    )
-    .unwrap()
-    .build::<Signature>()
-    .unwrap();
-    certificate.to_der().unwrap()
+        ca: true,
+    }
+    .sign(id, key.as_public_key(), key)
 }

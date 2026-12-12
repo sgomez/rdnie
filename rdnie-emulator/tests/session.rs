@@ -5,7 +5,7 @@ use rdnie::{
 };
 use rdnie_emulator::{DEFAULT_PIN, EmulatedDnie};
 use rsa::{
-    Pkcs1v15Sign, RsaPublicKey,
+    Pkcs1v15Sign, PublicKey,
     pkcs8::DecodePublicKey,
     sha2::{Digest, Sha256},
 };
@@ -29,7 +29,7 @@ fn sign(session: &mut Session<EmulatedDnie>, label: &str, pin: &str) -> Result<V
     )
 }
 
-fn verifies(key: &RsaPublicKey, signature: &[u8]) -> bool {
+fn verifies(key: &PublicKey, signature: &[u8]) -> bool {
     key.verify(
         Pkcs1v15Sign::new::<Sha256>(),
         &Sha256::digest(b"document"),
@@ -38,14 +38,14 @@ fn verifies(key: &RsaPublicKey, signature: &[u8]) -> bool {
     .is_ok()
 }
 
-fn public_key(der: &[u8]) -> RsaPublicKey {
+fn public_key(der: &[u8]) -> PublicKey {
     let certificate = x509_cert::Certificate::from_der(der).unwrap();
     let spki = certificate
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .to_der()
         .unwrap();
-    RsaPublicKey::from_public_key_der(&spki).unwrap()
+    PublicKey::from_public_key_der(&spki).unwrap()
 }
 
 #[test]
